@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "5"
+# ///
 # DBTITLE 1,🚀 FinanceAI Platform - Setup and Environment
 # MAGIC %md
 # MAGIC # 🚀 FinanceAI Platform - Setup and Environment
@@ -46,7 +50,7 @@ print(f"\n✅ Python environment ready!")
 # DBTITLE 1,Install Required Packages
 # Install core dependencies
 %pip install --quiet \
-    openai-agents-sdk \
+    databricks-agents \
     streamlit \
     pandas \
     numpy \
@@ -92,7 +96,7 @@ try:
         print(f"  - {catalog[0]}")
     
     # Set default catalog (you can change this)
-    default_catalog = "main"  # or use your preferred catalog
+    default_catalog = "databricks_apps"  # or use your preferred catalog
     print(f"\n📌 Will use catalog: {default_catalog}")
     
 except Exception as e:
@@ -105,8 +109,8 @@ except Exception as e:
 # Project configuration
 config = {
     "project_name": "FinanceAI Platform",
-    "catalog": "main",  # Change if needed
-    "schema": "finance_ai",  # Will create this schema
+    "catalog": "databricks_apps",  # Change if needed
+    "schema": "finance_ai_platform",  # Will create this schema
     "data_path": "/Workspace/Users/mearionline@gmail.com/databricks_apps/databricks/data",
     "app_path": "/Workspace/Users/mearionline@gmail.com/databricks_apps/databricks/app",
     "git_repo": "https://github.com/arijit1987/databricks.git"
@@ -125,11 +129,11 @@ print("\n✅ Configuration saved!")
 # DBTITLE 1,Create Unity Catalog Schema
 # MAGIC %sql
 # MAGIC -- Create schema for our financial data
-# MAGIC CREATE SCHEMA IF NOT EXISTS main.finance_ai
+# MAGIC CREATE SCHEMA IF NOT EXISTS databricks_apps.finance_ai_platform
 # MAGIC COMMENT 'FinanceAI Platform - Financial Services Multi-Agent System';
 # MAGIC
 # MAGIC -- Verify schema creation
-# MAGIC SHOW SCHEMAS IN main;
+# MAGIC SHOW SCHEMAS IN databricks_apps;
 
 # COMMAND ----------
 
