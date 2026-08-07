@@ -1,0 +1,9 @@
+# --- Stage A: isolated frontend (install these first) ---
+streamlit>=1.38
+pandas
+python-dotenv
+
+# --- Stage B: uncomment when wiring in the real Databricks backend ---
+# databricks-sdk
+# databricks-connect
+# mlflow
