@@ -755,11 +755,17 @@ try:
             }
         }
         
-        # Log model
+        # Create signature for Unity Catalog registration
+        signature = mlflow.models.infer_signature(X_train, y_train)
+        input_example = X_train[:5]
+        
+        # Log model with signature and example (required for UC)
         mlflow.sklearn.log_model(
             model,
             "model",
-            registered_model_name=model_name
+            registered_model_name=model_name,
+            signature=signature,
+            input_example=input_example
         )
         
         # Log model info
