@@ -9,6 +9,7 @@ else:
     from backend import stub_backend as backend
 
 from tabs import (
+    tab0_databricks_status,
     tab1_orchestrator,
     tab2_fraud_detection,
     tab3_credit_risk,
@@ -23,7 +24,7 @@ st.set_page_config(page_title="AI Finance Platform", page_icon="🏦", layout="w
 
 st.sidebar.title("🏦 AI Finance Platform")
 st.sidebar.caption(f"Backend mode: `{BACKEND_MODE}`")
-st.sidebar.divider()
+st.sidebar.markdown("---")
 st.sidebar.markdown(
     "Multi-agent dashboard for fraud, credit, customer service, "
     "investment advisory, compliance, and analytics."
@@ -38,6 +39,7 @@ tab_labels = [
     "🔍 Compliance",
     "🧠 Genie Analytics",
     "📊 Performance Monitor",
+    "🔎 Databricks Status",
 ]
 
 tabs = st.tabs(tab_labels)
@@ -58,3 +60,5 @@ with tabs[6]:
     tab7_genie_analytics.render(backend)
 with tabs[7]:
     tab8_performance_monitor.render(backend)
+with tabs[8]:
+    tab0_databricks_status.render(backend)

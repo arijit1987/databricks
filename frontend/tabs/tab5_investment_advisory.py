@@ -19,7 +19,7 @@ def render(backend):
         c1, c2 = st.columns(2)
         with c1:
             st.subheader("Holdings")
-            st.dataframe(holdings_df, use_container_width=True, hide_index=True)
+            st.dataframe(holdings_df, use_container_width=True)
         with c2:
             st.subheader("Allocation")
             st.bar_chart(holdings_df.set_index("ticker")["allocation_pct"])
@@ -32,10 +32,10 @@ def render(backend):
 
         st.subheader("Rebalancing Recommendation")
         st.info(rebalance["recommendation"])
-        st.dataframe(pd.DataFrame(rebalance["suggested_trades"]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(rebalance["suggested_trades"]), use_container_width=True)
 
         st.subheader("Market Sentiment")
         tickers = [h["ticker"] for h in portfolio["holdings"]]
         sentiment = backend.get_market_sentiment(tickers)
         sentiment_df = pd.DataFrame(sentiment).T.reset_index().rename(columns={"index": "ticker"})
-        st.dataframe(sentiment_df, use_container_width=True, hide_index=True)
+        st.dataframe(sentiment_df, use_container_width=True)

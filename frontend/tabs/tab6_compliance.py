@@ -13,26 +13,28 @@ def render(backend):
         country = st.text_input("Origin country", value="Unknown")
         if st.button("Screen transaction"):
             result = backend.screen_aml_transaction({"amount": amount, "country": country})
-            if result["flagged"]:
+            flagged = result.get("flagged", False)
+            if flagged:
                 st.error("⚠️ Flagged for review")
             else:
                 st.success("✅ No issues found")
-            st.write("Risk factors:", ", ".join(result["risk_factors"]))
+            risk_factors = result.get("risk_factors", []) or []
+            st.write("Risk factors:", ", ".join(risk_factors))
 
     with sub2:
         st.subheader("KYC Document Verification")
         uploaded = st.file_uploader("Upload ID document (stub — not actually parsed)")
         if st.button("Verify document"):
             result = backend.verify_kyc_document({"file": uploaded})
-            st.json(result["extracted_fields"])
-            st.write("Status:", result["verification_status"])
+            st.json(result.get("extracted_fields", {}))
+            st.write("Status:", result.get("verification_status", "unknown"))
 
     with sub3:
         st.subheader("Watchlist Check")
         name = st.text_input("Full name to check")
         if st.button("Check watchlist") and name:
             result = backend.check_watchlist(name)
-            if result["match_found"]:
+            if result.get("match_found", False):
                 st.error("Match found")
             else:
                 st.success("No match found")
@@ -42,5 +44,5 @@ def render(backend):
         case_id = st.text_input("Case ID", value="CASE-001")
         if st.button("Generate report"):
             report = backend.generate_sar_report(case_id)
-            st.write(report["report_summary"])
-            st.caption(f"Status: {report['status']}")
+            st.write(report.get("report_summary", "(no summary)"))
+            st.caption(f"Status: {report.get('status', 'unknown')}")

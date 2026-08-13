@@ -14,8 +14,15 @@ DATABRICKS_TOKEN = os.getenv("DATABRICKS_TOKEN", "")
 GENIE_SPACE_ID = os.getenv("GENIE_SPACE_ID", "")
 
 # Model serving endpoint names (one per agent, adjust to match your workspace)
+# These are the logical serving-endpoint names in Databricks (used by the admin API)
 FRAUD_MODEL_ENDPOINT = os.getenv("FRAUD_MODEL_ENDPOINT", "fraud-detection-endpoint")
 CREDIT_MODEL_ENDPOINT = os.getenv("CREDIT_MODEL_ENDPOINT", "credit-risk-endpoint")
+
+# Optional: full invocation URLs (if you prefer using the complete URL instead of
+# constructing it from DATABRICKS_HOST + /serving-endpoints/{name}/invocations)
+# Example: https://dbc-b928ecd3-26ff.cloud.databricks.com/serving-endpoints/fraud-detection-endpoint/invocations
+FRAUD_MODEL_INVOCATION_URL = os.getenv("FRAUD_MODEL_INVOCATION_URL", "")
+CREDIT_MODEL_INVOCATION_URL = os.getenv("CREDIT_MODEL_INVOCATION_URL", "")
 
 # Agent Bricks / serving endpoint names
 FRAUD_AGENT_ENDPOINT = os.getenv("FRAUD_AGENT_ENDPOINT", "fraud-agent")

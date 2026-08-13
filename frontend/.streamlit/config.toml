@@ -3,4 +3,6 @@ base = "light"
 primaryColor = "#FF3621"
 
 [server]
-headless = true
+headless = false
+address = "localhost"
+port = 8501

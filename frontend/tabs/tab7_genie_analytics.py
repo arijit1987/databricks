@@ -15,11 +15,11 @@ def render(backend):
             st.write(result["summary"])
             with st.expander("Generated SQL"):
                 st.code(result["sql_query"], language="sql")
-            st.dataframe(pd.DataFrame(result["rows"]), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result["rows"]), use_container_width=True)
 
     with sub2:
         st.subheader("Automated Insights")
         for insight in backend.get_automated_insights():
-            with st.container(border=True):
+            with st.container():
                 st.markdown(f"**{insight['title']}**")
                 st.caption(insight["detail"])

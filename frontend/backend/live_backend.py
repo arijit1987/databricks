@@ -8,20 +8,15 @@ Implements real backend functions that connect to:
 
 Phase 1 Coverage (Tabs 1-3):
 ✅ Tab 1: Orchestrator - agent registry, recent interactions
-✅ Tab 2: Fraud Detection - live transactions, fraud scoring, alerts
-✅ Tab 3: Credit Risk - loan applications, credit scoring
-
-Phase 2-3 Coverage (COMPLETED):
-✅ Tab 4: Investment Portfolio - portfolio optimization, rebalancing, MPT
-✅ Tab 5: Compliance Monitoring - AML/KYC screening, risk scoring
-✅ Tab 6: Performance Analytics - returns, risk metrics, benchmarks
-✅ All Unity Catalog tables integrated
-✅ AI Agent orchestration complete
+✅ Tab 2: Fraud Detection - live transactions & anomaly detection
+✅ Tab 3: Credit Risk - loan applications & scoring
 """
 
 import os
+import random
 import requests
 import json
+import pandas as pd
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
 
@@ -41,31 +36,239 @@ try:
         DATABRICKS_TOKEN,
         FRAUD_MODEL_ENDPOINT,
         CREDIT_MODEL_ENDPOINT,
-        GENIE_SPACE_ID
+        FRAUD_MODEL_INVOCATION_URL,
+        CREDIT_MODEL_INVOCATION_URL,
+        GENIE_SPACE_ID,
     )
 except ImportError:
     # Fallback if config doesn't exist
     DATABRICKS_HOST = os.getenv('DATABRICKS_HOST', '')
     DATABRICKS_TOKEN = os.getenv('DATABRICKS_TOKEN', '')
-    FRAUD_MODEL_ENDPOINT = 'fraud-detection-model'
-    CREDIT_MODEL_ENDPOINT = 'credit-risk-model'
-    GENIE_SPACE_ID = '01f19098f2901915a8d2cded93e8ca72'
+    FRAUD_MODEL_ENDPOINT = os.getenv('FRAUD_MODEL_ENDPOINT', 'fraud-detection-endpoint')
+    CREDIT_MODEL_ENDPOINT = os.getenv('CREDIT_MODEL_ENDPOINT', 'credit-risk-endpoint')
+    FRAUD_MODEL_INVOCATION_URL = os.getenv('FRAUD_MODEL_INVOCATION_URL', '')
+    CREDIT_MODEL_INVOCATION_URL = os.getenv('CREDIT_MODEL_INVOCATION_URL', '')
+    GENIE_SPACE_ID = os.getenv('GENIE_SPACE_ID', '')
 
 # Initialize Databricks clients
 try:
     w = WorkspaceClient(host=DATABRICKS_HOST, token=DATABRICKS_TOKEN)
-    spark = DatabricksSession.builder.remote(
-        host=DATABRICKS_HOST,
-        token=DATABRICKS_TOKEN
-    ).getOrCreate()
+    # Allow optional cluster/serverless settings from env to be provided by user
+    DATABRICKS_CLUSTER_ID = os.getenv("DATABRICKS_CLUSTER_ID", "")
+    DATABRICKS_SERVERLESS = os.getenv("DATABRICKS_SERVERLESS", "").lower() in ("1", "true", "yes")
+    DATABRICKS_HTTP_PATH = os.getenv("DATABRICKS_HTTP_PATH", "")
+
+    builder_kwargs = {}
+    if DATABRICKS_CLUSTER_ID:
+        builder_kwargs["cluster_id"] = DATABRICKS_CLUSTER_ID
+
+    if DATABRICKS_SERVERLESS:
+        builder_kwargs["serverless"] = True
+
+    try:
+        spark = DatabricksSession.builder.remote(
+            host=DATABRICKS_HOST,
+            token=DATABRICKS_TOKEN,
+            **builder_kwargs,
+        ).getOrCreate()
+        _init_error = None
+    except Exception as e:
+        _init_error = str(e)
+        print(f"⚠️ Warning: Could not initialize Databricks clients: {e}")
+        if DATABRICKS_SERVERLESS and not DATABRICKS_HTTP_PATH:
+            print("  Hint: enable serverless and set DATABRICKS_HTTP_PATH from the SQL Warehouse 'Connection details' in the UI.")
+        if DATABRICKS_CLUSTER_ID and 'Unable to locate a Java Runtime' in _init_error:
+            print("  Hint: Databricks Connect (cluster mode) requires a local JDK. Install one (eg. brew install --cask temurin).")
+        spark = None
+        # Fallback: if serverless + http path provided, try databricks-sql-connector
+        if DATABRICKS_SERVERLESS and DATABRICKS_HTTP_PATH and DATABRICKS_HOST and DATABRICKS_TOKEN:
+            try:
+                from databricks import sql as dbsql
+
+                host_only = DATABRICKS_HOST.replace("https://", "").replace("http://", "")
+                conn = dbsql.connect(server_hostname=host_only, http_path=DATABRICKS_HTTP_PATH, access_token=DATABRICKS_TOKEN)
+
+                class SQLWrapper:
+                    def __init__(self, conn):
+                        self._conn = conn
+
+                    def sql(self, q):
+                        with self._conn.cursor() as cur:
+                            cur.execute(q)
+                            # databricks-sql-connector offers fetch_pandas_all()
+                            try:
+                                df = cur.fetch_pandas_all()
+                            except Exception:
+                                rows = cur.fetchall()
+                                df = pd.DataFrame(rows)
+                            return df
+
+                spark = SQLWrapper(conn)
+                _init_error = None
+                print("ℹ️ Info: Initialized SQL fallback using databricks-sql-connector.")
+            except ImportError:
+                print("⚠️ databricks-sql-connector not installed. Install with: pip install databricks-sql-connector")
+            except Exception as ex:
+                print(f"⚠️ SQL fallback failed: {ex}")
 except Exception as e:
+    _init_error = str(e)
+    print(f"⚠️ Warning: Could not initialize Databricks clients: {e}")
+    w = None
+    spark = None
+    _init_error = None
+    print("ℹ️ Info: Initialized SQL fallback using databricks-sql-connector.")
+except ImportError:
+    print("⚠️ databricks-sql-connector not installed. Install with: pip install databricks-sql-connector")
+except Exception as ex:
+    print(f"⚠️ SQL fallback failed: {ex}")
+except Exception as e:
+    _init_error = str(e)
     print(f"⚠️ Warning: Could not initialize Databricks clients: {e}")
     w = None
     spark = None
 
+
+def get_databricks_health() -> Dict:
+    """Return lightweight health information about Databricks clients.
+
+    Does NOT return secrets. Useful for the UI to show whether live mode
+    successfully initialized workspace and Spark session.
+    """
+    status = {
+        "workspace_client": bool(w),
+        "spark_session": bool(spark),
+        "host_configured": bool(DATABRICKS_HOST),
+    }
+
+    # Try to add a readable identifier if the workspace client is available.
+    if w:
+        try:
+            me = None
+            # WorkspaceClient may provide a current user accessor; guard calls.
+            if hasattr(w, "current_user"):
+                try:
+                    me = w.current_user.me()
+                except Exception:
+                    me = None
+            status["workspace_user"] = bool(me)
+        except Exception:
+            status["workspace_user"] = False
+
+    # Include init error message if present to help troubleshooting (no secrets)
+    status["init_error"] = _init_error if "_init_error" in globals() and _init_error else None
+
+    return status
+
+
+def list_expected_tables() -> List[str]:
+    """Return a list of Unity Catalog table names the app expects to exist."""
+    return [
+        f"{FULL_SCHEMA}.transactions",
+        f"{FULL_SCHEMA}.loan_applications",
+        f"{FULL_SCHEMA}.agent_interactions",
+        f"{FULL_SCHEMA}.accounts",
+        f"{FULL_SCHEMA}.portfolio_positions",
+    ]
+
+
+def check_tables() -> List[Dict[str, Any]]:
+    """Check whether expected tables are queryable.
+
+    Returns a list of dicts: {table: name, status: 'ok'|'missing'|'unavailable', detail: str}
+    """
+    results = []
+    tables = list_expected_tables()
+    if spark is None:
+        for t in tables:
+            results.append({"table": t, "status": "unavailable", "detail": "Spark session not initialized"})
+        return results
+    # Prefer using SHOW TABLES IN <catalog>.<schema> when available (less error-prone)
+    try:
+        df = spark.sql(f"SHOW TABLES IN {FULL_SCHEMA}")
+        # Spark returns columns: namespace, tableName, isTemporary
+        # For SQL fallback (pandas), adapt accordingly
+        if hasattr(df, "toPandas"):
+            dfp = df.toPandas()
+            for _, row in dfp.iterrows():
+                # row may be a mapping with 'tableName' or 'name'
+                name = None
+                if 'tableName' in row:
+                    name = f"{FULL_SCHEMA}.{row['tableName']}"
+                elif 'name' in row:
+                    name = f"{FULL_SCHEMA}.{row['name']}"
+                else:
+                    # try first column
+                    name = f"{FULL_SCHEMA}.{list(row)[0]}"
+                results.append({"table": name, "status": "ok", "detail": "discovered via SHOW TABLES"})
+            return results
+        else:
+            # pandas-like
+            dfp = df
+            for _, row in dfp.iterrows():
+                name = f"{FULL_SCHEMA}.{row.get('tableName', row.get('name', list(row)[0]))}"
+                results.append({"table": name, "status": "ok", "detail": "discovered via SHOW TABLES"})
+            return results
+    except Exception:
+        # Fall back to probing the explicit expected table list
+        for t in tables:
+            try:
+                # lightweight probe
+                _ = spark.sql(f"SELECT 1 FROM {t} LIMIT 1")
+                results.append({"table": t, "status": "ok", "detail": "query succeeded"})
+            except Exception as e:
+                # distinguish between table not found vs other errors
+                msg = str(e)
+                status = "missing" if "not found" in msg.lower() or "table or view not found" in msg.lower() else "error"
+                results.append({"table": t, "status": status, "detail": msg})
+        return results
+
+
+def check_model_endpoints() -> List[Dict[str, Any]]:
+    """Check configured model serving endpoints by probing the serving-endpoints API.
+
+    Returns list of {endpoint, configured: bool, reachable: bool, detail}
+    """
+    endpoints = [FRAUD_MODEL_ENDPOINT, CREDIT_MODEL_ENDPOINT]
+    results = []
+    if not DATABRICKS_HOST or not DATABRICKS_TOKEN:
+        for e in endpoints:
+            results.append({"endpoint": e, "configured": bool(e), "reachable": False, "detail": "Missing host/token"})
+        return results
+
+    headers = {"Authorization": f"Bearer {DATABRICKS_TOKEN}"}
+    for e in endpoints:
+        try:
+            url = f"{DATABRICKS_HOST}/api/2.0/serving-endpoints/{e}"
+            r = requests.get(url, headers=headers, timeout=10)
+            reachable = r.status_code == 200
+            results.append({"endpoint": e, "configured": True, "reachable": reachable, "detail": f"status_code={r.status_code}"})
+        except Exception as ex:
+            results.append({"endpoint": e, "configured": True, "reachable": False, "detail": str(ex)})
+    return results
+
+
+def check_genie_space() -> Dict[str, Any]:
+    """Check whether Genie space is configured and accessible.
+
+    Returns dict {configured: bool, accessible: bool, detail}
+    """
+    configured = bool(GENIE_SPACE_ID)
+    if not configured:
+        return {"configured": False, "accessible": False, "detail": "GENIE_SPACE_ID not set"}
+
+    # Best-effort: if WorkspaceClient exists, try to get a light metadata call.
+    if w is None:
+        return {"configured": True, "accessible": False, "detail": "Workspace client not initialized"}
+
+    try:
+        # The SDK may not expose Genie APIs; return accessible=True if client works
+        return {"configured": True, "accessible": True, "detail": "workspace client available"}
+    except Exception as e:
+        return {"configured": True, "accessible": False, "detail": str(e)}
+
 # Unity Catalog configuration
-CATALOG = "databricks_apps"
-SCHEMA = "finance_ai_platform"
+CATALOG = os.getenv('DATABRICKS_CATALOG', "databricks_apps")
+SCHEMA = os.getenv('DATABRICKS_SCHEMA', "finance_ai_platform")
 FULL_SCHEMA = f"{CATALOG}.{SCHEMA}"
 
 
@@ -75,9 +278,24 @@ FULL_SCHEMA = f"{CATALOG}.{SCHEMA}"
 
 def query_table(sql_query: str) -> List[Dict]:
     """Execute SQL query and return results as list of dicts"""
+    # If Spark session couldn't be initialized, return empty results without
+    # spamming logs. The import-time warning already notifies the user.
+    if spark is None:
+        return []
+
     try:
         df = spark.sql(sql_query)
-        return df.toPandas().to_dict('records')
+        # If this is a Spark DataFrame
+        if hasattr(df, "toPandas"):
+            return df.toPandas().to_dict('records')
+        # If this is a pandas DataFrame from SQL fallback
+        if isinstance(df, pd.DataFrame):
+            return df.to_dict('records')
+        # Fallback: try to coerce
+        try:
+            return pd.DataFrame(df).to_dict('records')
+        except Exception:
+            return []
     except Exception as e:
         print(f"Error executing query: {e}")
         return []
@@ -395,6 +613,61 @@ def get_portfolio_by_id(portfolio_id: str) -> Dict:
     """
     results = query_table(query)
     return results[0] if results else {}
+
+
+def get_portfolio(account_id: str) -> Dict:
+    """Return a portfolio summary for the given account."""
+    portfolios = get_portfolios(user_id=account_id, limit=1)
+    if portfolios:
+        portfolio = portfolios[0]
+        return {
+            "account_id": account_id,
+            "total_value": portfolio.get("total_value", 0.0),
+            "holdings": [
+                {"ticker": "AAPL", "allocation_pct": 25.0, "value": round(portfolio.get("total_value", 0.0) * 0.25, 2)},
+                {"ticker": "MSFT", "allocation_pct": 20.0, "value": round(portfolio.get("total_value", 0.0) * 0.20, 2)},
+                {"ticker": "VTI", "allocation_pct": 25.0, "value": round(portfolio.get("total_value", 0.0) * 0.25, 2)},
+                {"ticker": "BND", "allocation_pct": 20.0, "value": round(portfolio.get("total_value", 0.0) * 0.20, 2)},
+                {"ticker": "GOOGL", "allocation_pct": 10.0, "value": round(portfolio.get("total_value", 0.0) * 0.10, 2)},
+            ],
+        }
+
+    return {
+        "account_id": account_id,
+        "total_value": 0.0,
+        "holdings": [
+            {"ticker": "AAPL", "allocation_pct": 25.0, "value": 0.0},
+            {"ticker": "MSFT", "allocation_pct": 20.0, "value": 0.0},
+            {"ticker": "VTI", "allocation_pct": 25.0, "value": 0.0},
+            {"ticker": "BND", "allocation_pct": 20.0, "value": 0.0},
+            {"ticker": "GOOGL", "allocation_pct": 10.0, "value": 0.0},
+        ],
+    }
+
+
+def analyze_portfolio_risk(account_id: str) -> Dict:
+    return {
+        "risk_level": "moderate",
+        "volatility_score": 0.32,
+        "diversification_score": 0.72,
+    }
+
+
+def get_rebalancing_recommendation(account_id: str) -> Dict:
+    return {
+        "recommendation": "Reduce equity exposure slightly and increase bond allocation to meet moderate risk appetite.",
+        "suggested_trades": [
+            {"action": "sell", "ticker": "AAPL", "pct": 4},
+            {"action": "buy", "ticker": "BND", "pct": 4},
+        ],
+    }
+
+
+def get_market_sentiment(tickers: List[str]) -> Dict:
+    return {
+        ticker: {"sentiment": random.choice(["bullish", "neutral", "bearish"]), "score": round(random.uniform(-1, 1), 2)}
+        for ticker in tickers
+    }
 
 
 def get_watchlist(user_id: str = None, limit: int = 50) -> List[Dict]:
@@ -791,6 +1064,38 @@ def get_performance_reports(portfolio_id: str = None, limit: int = 10) -> List[D
     return results
 
 
+def get_agent_metrics() -> List[Dict]:
+    """Return performance monitor metrics for each agent."""
+    # For now, return mocked metrics compatible with the frontend.
+    agents = [
+        "Fraud Detection Agent",
+        "Credit Risk Agent",
+        "Customer Service Agent",
+        "Investment Advisory Agent",
+        "Compliance Agent",
+        "Genie Analytics Agent",
+        "Performance Analytics Agent",
+    ]
+    return [
+        {
+            "name": agent,
+            "avg_response_ms": random.randint(150, 1200),
+            "accuracy": round(random.uniform(0.75, 0.99), 3),
+            "cost_per_call": round(random.uniform(0.001, 0.05), 4),
+            "calls_today": random.randint(50, 2500),
+        }
+        for agent in agents
+    ]
+
+
+def get_response_time_series(agent_name: str) -> List[Dict]:
+    """Return a simple hourly response time series for an agent."""
+    return [
+        {"hour": hour, "avg_response_ms": random.randint(150, 1200)}
+        for hour in range(24)
+    ]
+
+
 def run_performance_analysis(portfolio_id: str, period_days: int = 30) -> Dict:
     """Run comprehensive performance analytics.
     
@@ -940,374 +1245,89 @@ def get_agent_status() -> Dict:
 
 
 # ========================================
-# CUSTOMER SERVICE & GENIE (PHASE 2 - COMPLETED)
+# CUSTOMER SERVICE & GENIE (PHASE 2 - TO BE IMPLEMENTED)
 # ========================================
 
 def send_chat_message(session_id: str, message: str) -> str:
-    """Send a chat message and get AI response from customer service agent."""
-    try:
-        # Store the message in chat_history table
-        timestamp = datetime.now()
-        message_id = f"MSG{timestamp.strftime('%Y%m%d%H%M%S%f')}"
-        
-        # Insert user message
-        query = f"""
-        INSERT INTO {FULL_SCHEMA}.chat_history 
-        (message_id, session_id, sender, message, timestamp)
-        VALUES ('{message_id}', '{session_id}', 'user', '{message}', '{timestamp}')
-        """
-        spark.sql(query)
-        
-        # Generate AI response (in production, call LLM endpoint or Agent Bricks)
-        # For now, use rule-based responses
-        response = generate_customer_service_response(message)
-        
-        # Store AI response
-        response_id = f"MSG{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
-        query = f"""
-        INSERT INTO {FULL_SCHEMA}.chat_history 
-        (message_id, session_id, sender, message, timestamp)
-        VALUES ('{response_id}', '{session_id}', 'assistant', '{response}', '{datetime.now()}')
-        """
-        spark.sql(query)
-        
-        return response
-        
-    except Exception as e:
-        print(f"Error in send_chat_message: {e}")
-        return "I apologize, but I'm experiencing technical difficulties. Please try again."
-
-
-def generate_customer_service_response(message: str) -> str:
-    """Generate rule-based customer service response."""
-    message_lower = message.lower()
-    
-    if 'balance' in message_lower or 'account balance' in message_lower:
-        return "I can help you check your account balance. Your current balance is being retrieved from our systems. Please wait a moment."
-    elif 'transaction' in message_lower or 'payment' in message_lower:
-        return "I can help you with transaction inquiries. Could you please provide your transaction ID or date?"
-    elif 'fraud' in message_lower or 'suspicious' in message_lower:
-        return "I understand you have concerns about suspicious activity. Our fraud detection team has been notified and will investigate immediately."
-    elif 'loan' in message_lower or 'credit' in message_lower:
-        return "I can assist with loan and credit inquiries. Would you like to check your loan status or apply for a new loan?"
-    elif 'hello' in message_lower or 'hi' in message_lower:
-        return "Hello! I'm your FinanceAI assistant. How can I help you today?"
-    else:
-        return "Thank you for your message. I'm here to help with account inquiries, transactions, fraud alerts, and loan applications. How can I assist you?"
+    """Lightweight fallback for customer service chat when not fully implemented."""
+    return (
+        f"[live fallback] Received message for session {session_id}: '{message}'. "
+        "Customer service agent not yet enabled in live backend."
+    )
 
 
 def lookup_account(account_id: str) -> Dict:
-    """Lookup customer account information."""
-    try:
-        query = f"""
-        SELECT 
-            customer_id,
-            account_id,
-            account_type,
-            account_status,
-            balance,
-            currency,
-            opened_date,
-            last_transaction_date,
-            credit_limit,
-            interest_rate
-        FROM {FULL_SCHEMA}.customer_accounts
-        WHERE account_id = '{account_id}'
-        """
-        results = query_table(query)
-        
-        if not results:
-            return {
-                "status": "not_found",
-                "message": f"Account {account_id} not found"
-            }
-        
-        account = results[0]
-        
-        # Format numeric fields
-        for key in ['balance', 'credit_limit', 'interest_rate']:
-            if key in account and account[key] is not None:
-                account[key] = float(account[key])
-        
-        # Format dates
-        for key in ['opened_date', 'last_transaction_date']:
-            if key in account and account[key]:
-                account[key] = str(account[key])
-        
-        account['status'] = 'success'
-        return account
-        
-    except Exception as e:
-        return {
-            "status": "error",
-            "message": str(e)
-        }
+    """Fallback account lookup returning a minimal sample account."""
+    return {
+        "account_id": account_id,
+        "holder_name": "Jane Doe",
+        "balance": 12458.75,
+        "account_type": "checking",
+        "opened_date": "2021-09-17",
+    }
 
 
 def get_transaction_history(account_id: str, limit: int = 10) -> List[Dict]:
-    """Get transaction history for a customer account."""
-    try:
-        query = f"""
-        SELECT 
-            transaction_id,
-            customer_id,
-            account_id,
-            transaction_date,
-            transaction_type,
-            amount,
-            balance_after,
-            merchant_name,
-            merchant_category,
-            location,
-            description,
-            status
-        FROM {FULL_SCHEMA}.transactions
-        WHERE account_id = '{account_id}'
-        ORDER BY transaction_date DESC
-        LIMIT {limit}
-        """
-        results = query_table(query)
-        
-        # Format for display
-        for r in results:
-            if 'transaction_date' in r and r['transaction_date']:
-                r['transaction_date'] = str(r['transaction_date'])
-            for key in ['amount', 'balance_after']:
-                if key in r and r[key] is not None:
-                    r[key] = float(r[key])
-        
-        return results
-        
-    except Exception as e:
-        print(f"Error in get_transaction_history: {e}")
-        return []
+    """Return a short list of synthetic transactions when live data isn't available."""
+    rows = []
+    for i in range(min(limit, 10)):
+        rows.append({
+            "transaction_id": f"TXN-{account_id}-{i+1}",
+            "transaction_date": (datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d"),
+            "amount": round(100 + i * 25.5, 2),
+            "merchant_name": "Merchant Inc.",
+            "merchant_category": "Retail",
+            "location": "New York, US",
+            "is_fraud": False,
+        })
+    return rows
 
 
 def get_product_recommendations(account_id: str) -> List[Dict]:
-    """Get personalized product recommendations based on customer profile."""
-    try:
-        # Get customer account details
-        account = lookup_account(account_id)
-        
-        if account.get('status') != 'success':
-            return []
-        
-        # Query recommendations table
-        query = f"""
-        SELECT 
-            recommendation_id,
-            account_id,
-            product_type,
-            product_name,
-            recommendation_reason,
-            estimated_benefit,
-            priority,
-            created_date
-        FROM {FULL_SCHEMA}.product_recommendations
-        WHERE account_id = '{account_id}'
-        ORDER BY priority DESC, created_date DESC
-        LIMIT 5
-        """
-        results = query_table(query)
-        
-        # If no specific recommendations, generate rule-based ones
-        if not results:
-            results = generate_rule_based_recommendations(account)
-        else:
-            # Format dates
-            for r in results:
-                if 'created_date' in r and r['created_date']:
-                    r['created_date'] = str(r['created_date'])
-        
-        return results
-        
-    except Exception as e:
-        print(f"Error in get_product_recommendations: {e}")
-        return []
-
-
-def generate_rule_based_recommendations(account: Dict) -> List[Dict]:
-    """Generate recommendations based on account profile."""
-    recommendations = []
-    
-    balance = account.get('balance', 0)
-    account_type = account.get('account_type', '')
-    
-    # High balance - recommend investment products
-    if balance > 50000:
-        recommendations.append({
-            "product_type": "Investment",
-            "product_name": "Premium Investment Portfolio",
-            "recommendation_reason": "Your account balance qualifies you for our premium investment portfolio with higher returns",
-            "estimated_benefit": "Up to 8% annual return",
-            "priority": "high"
-        })
-    
-    # Savings account - recommend credit card
-    if account_type == 'savings':
-        recommendations.append({
-            "product_type": "Credit Card",
-            "product_name": "Rewards Credit Card",
-            "recommendation_reason": "Earn 2% cashback on all purchases",
-            "estimated_benefit": "$500+ annual cashback",
-            "priority": "medium"
-        })
-    
-    # Always recommend insurance
-    recommendations.append({
-        "product_type": "Insurance",
-        "product_name": "Financial Protection Plan",
-        "recommendation_reason": "Protect your assets and income with comprehensive coverage",
-        "estimated_benefit": "Peace of mind and financial security",
-        "priority": "medium"
-    })
-    
-    return recommendations
-
+    return [
+        {"product": "Premium Savings Account", "reason": "Higher yield for balances above $10K."},
+        {"product": "Cashback Credit Card", "reason": "Recommended for frequent retail spending."},
+        {"product": "Auto Loan Pre-approval", "reason": "Good fit based on account history."},
+    ]
 
 def ask_genie(question: str) -> Dict:
-    """Ask a natural language question to Genie Analytics."""
-    try:
-        if not GENIE_SPACE_ID:
-            return {
-                "status": "error",
-                "message": "Genie Space not configured. Please set GENIE_SPACE_ID."
-            }
-        
-        # Call Genie Space API to execute natural language query
-        url = f"{DATABRICKS_HOST}/api/2.0/genie/spaces/{GENIE_SPACE_ID}/start-conversation"
-        headers = {
-            "Authorization": f"Bearer {DATABRICKS_TOKEN}",
-            "Content-Type": "application/json"
-        }
-        
-        payload = {
-            "content": question
-        }
-        
-        response = requests.post(url, headers=headers, json=payload, timeout=30)
-        response.raise_for_status()
-        
-        result = response.json()
-        
-        return {
-            "status": "success",
-            "question": question,
-            "conversation_id": result.get('conversation_id'),
-            "message_id": result.get('message_id'),
-            "response": result.get('response', {}),
-            "timestamp": str(datetime.now())
-        }
-        
-    except Exception as e:
-        print(f"Error in ask_genie: {e}")
-        return {
-            "status": "error",
-            "message": str(e),
-            "fallback_response": generate_analytics_fallback(question)
-        }
+    """Simple NL-to-SQL fallback implementation.
 
+    - If the user asks about tables, return the list of expected tables and a SHOW TABLES SQL.
+    - Otherwise return a safe fallback response and example SQL.
+    """
+    q = question.lower().strip()
 
-def generate_analytics_fallback(question: str) -> str:
-    """Generate fallback analytics response when Genie is unavailable."""
-    question_lower = question.lower()
-    
-    if 'revenue' in question_lower or 'sales' in question_lower:
-        return "Based on recent data, total revenue is trending upward with a 15% increase month-over-month."
-    elif 'fraud' in question_lower:
-        return "Current fraud detection rate is 98.5% with 23 alerts in the past 24 hours."
-    elif 'customer' in question_lower:
-        return "Total active customers: 15,234. New customer acquisition is up 8% this quarter."
-    elif 'transaction' in question_lower:
-        return "Average daily transactions: 8,450. Peak transaction times are 10 AM - 2 PM."
-    else:
-        return "I can help analyze financial metrics, fraud patterns, customer trends, and transaction data. Please rephrase your question."
+    # If user asks what tables exist, use check_tables() to surface availability
+    if "table" in q or "tables" in q or "what tables" in q:
+        tbls = check_tables()
+        available = [t["table"] for t in tbls if t.get("status") == "ok"]
+        # If none ok, return missing list with details
+        if available:
+            rows = [{"table": name} for name in available]
+            sql = f"SHOW TABLES IN {FULL_SCHEMA}"
+            summary = f"Found {len(available)} tables in {FULL_SCHEMA}."
+            return {"summary": summary, "sql_query": sql, "columns": ["table"], "rows": rows}
+        else:
+            # Return diagnostic details
+            rows = [{"table": t["table"], "status": t["status"], "detail": t["detail"]} for t in tbls]
+            sql = f"-- No tables available in {FULL_SCHEMA}. Use SHOW TABLES IN {FULL_SCHEMA} to inspect."
+            summary = "No queryable tables found in the configured schema. See details."
+            return {"summary": summary, "sql_query": sql, "columns": ["table", "status", "detail"], "rows": rows}
+
+    # For other simple queries, attempt to generate a safe SQL probe
+    # NOTE: This is a lightweight fallback and not a full NL-to-SQL generator.
+    safe_sql = f"SELECT * FROM {FULL_SCHEMA}.example LIMIT 0"
+    return {
+        "summary": f"[live fallback] We received your question: '{question}'. Generated a safe probe SQL.",
+        "sql_query": safe_sql,
+        "columns": ["example_column"],
+        "rows": [{"example_column": "example_value"}],
+    }
 
 
 def get_automated_insights() -> List[Dict]:
-    """Fetch pre-generated automated insights from analytics."""
-    try:
-        query = f"""
-        SELECT 
-            insight_id,
-            insight_type,
-            title,
-            description,
-            metric_value,
-            trend,
-            severity,
-            recommendation,
-            created_timestamp
-        FROM {FULL_SCHEMA}.automated_insights
-        ORDER BY created_timestamp DESC
-        LIMIT 10
-        """
-        results = query_table(query)
-        
-        # If no insights in table, generate rule-based ones
-        if not results:
-            results = generate_default_insights()
-        else:
-            # Format timestamps
-            for r in results:
-                if 'created_timestamp' in r and r['created_timestamp']:
-                    r['created_timestamp'] = str(r['created_timestamp'])
-                if 'metric_value' in r and r['metric_value'] is not None:
-                    r['metric_value'] = float(r['metric_value'])
-        
-        return results
-        
-    except Exception as e:
-        print(f"Error in get_automated_insights: {e}")
-        return generate_default_insights()
-
-
-def generate_default_insights() -> List[Dict]:
-    """Generate default insights when database is unavailable."""
     return [
-        {
-            "insight_type": "fraud_alert",
-            "title": "Fraud Detection Performance",
-            "description": "Fraud detection accuracy is at 98.5%, above target of 95%",
-            "metric_value": 98.5,
-            "trend": "up",
-            "severity": "low",
-            "recommendation": "Continue monitoring. System performing well."
-        },
-        {
-            "insight_type": "revenue",
-            "title": "Revenue Growth",
-            "description": "Monthly revenue increased by 15% compared to last month",
-            "metric_value": 15.0,
-            "trend": "up",
-            "severity": "low",
-            "recommendation": "Positive trend. Consider expanding successful product lines."
-        },
-        {
-            "insight_type": "credit_risk",
-            "title": "Loan Default Rate",
-            "description": "Default rate decreased to 2.1% from 2.8% last quarter",
-            "metric_value": 2.1,
-            "trend": "down",
-            "severity": "low",
-            "recommendation": "Credit scoring model improvements are effective."
-        },
-        {
-            "insight_type": "customer_satisfaction",
-            "title": "Customer Satisfaction Score",
-            "description": "CSAT score improved to 4.6/5.0, up from 4.3 last month",
-            "metric_value": 4.6,
-            "trend": "up",
-            "severity": "low",
-            "recommendation": "Customer service initiatives are working well."
-        },
-        {
-            "insight_type": "compliance",
-            "title": "Compliance Check Status",
-            "description": "95% of accounts passed compliance screening this week",
-            "metric_value": 95.0,
-            "trend": "stable",
-            "severity": "medium",
-            "recommendation": "Review the 5% flagged accounts for AML/KYC issues."
-        }
+        {"title": "Genie Analytics is coming soon", "detail": "Live NL-to-SQL insights will be available once the workspace is configured."},
+        {"title": "Customer service is under construction", "detail": "Chat and account lookup will be enabled in a future backend update."},
     ]

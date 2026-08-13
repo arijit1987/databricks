@@ -10,22 +10,43 @@ def render(backend):
 
     with sub1:
         st.subheader("Conversational Assistant")
+
+        # Graceful fallback when Streamlit chat API is not available
+        chat_available = hasattr(st, "chat_input") and hasattr(st, "chat_message")
+
         if "cs_chat_history" not in st.session_state:
             st.session_state.cs_chat_history = []
 
+        # Display history using chat UI when available, otherwise plain text
         for role, msg in st.session_state.cs_chat_history:
-            with st.chat_message(role):
-                st.write(msg)
+            if chat_available:
+                with st.chat_message(role):
+                    st.write(msg)
+            else:
+                st.markdown(f"**{role}**: {msg}")
 
-        prompt = st.chat_input("Ask about your account, a transaction, or a product...")
-        if prompt:
+        if chat_available:
+            prompt = st.chat_input("Ask about your account, a transaction, or a product...")
+            submitted = bool(prompt)
+        else:
+            prompt = st.text_input("Ask about your account, a transaction, or a product...", key="cs_text_input")
+            submitted = st.button("Send", key="cs_send")
+
+        if submitted and prompt:
             st.session_state.cs_chat_history.append(("user", prompt))
-            with st.chat_message("user"):
-                st.write(prompt)
+            if chat_available:
+                with st.chat_message("user"):
+                    st.write(prompt)
+            else:
+                st.markdown(f"**user**: {prompt}")
+
             reply = backend.send_chat_message("session-1", prompt)
             st.session_state.cs_chat_history.append(("assistant", reply))
-            with st.chat_message("assistant"):
-                st.write(reply)
+            if chat_available:
+                with st.chat_message("assistant"):
+                    st.write(reply)
+            else:
+                st.markdown(f"**assistant**: {reply}")
 
     with sub2:
         st.subheader("Account Inquiries")
@@ -36,7 +57,7 @@ def render(backend):
 
             st.subheader("Recent Transactions")
             history = backend.get_transaction_history(account_id)
-            st.dataframe(pd.DataFrame(history), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(history), use_container_width=True)
 
             st.subheader("Recommended Products")
             for rec in backend.get_product_recommendations(account_id):

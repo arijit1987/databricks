@@ -15,7 +15,7 @@ def render(backend):
     c3.metric("Avg cost/call", f"${df['cost_per_call'].mean():.4f}")
 
     st.subheader("Per-Agent Metrics")
-    st.dataframe(df, width="stretch", hide_index=True)
+    st.dataframe(df, use_container_width=True)
 
     st.subheader("Response Time Trend")
     selected_agent = st.selectbox("Agent", df["name"].tolist(), key="performance_agent")

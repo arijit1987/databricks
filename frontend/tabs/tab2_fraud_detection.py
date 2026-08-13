@@ -11,13 +11,13 @@ def render(backend):
     with sub1:
         st.subheader("Real-time Transaction Feed")
         txns = backend.get_live_transactions(limit=20)
-        st.dataframe(pd.DataFrame(txns), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(txns), use_container_width=True)
 
     with sub2:
         st.subheader("Active Fraud Alerts")
         alerts = backend.get_fraud_alerts()
         for alert in alerts:
-            with st.container(border=True):
+            with st.container():
                 c1, c2, c3 = st.columns([3, 1, 1])
                 c1.markdown(f"**{alert['transaction_id']}** — {alert['merchant']} — ${alert['amount']:,.2f}")
                 c2.metric("Risk score", alert["risk_score"])

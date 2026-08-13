@@ -11,7 +11,7 @@ def render(backend):
     with sub1:
         st.subheader("Pending Applications")
         apps = backend.get_loan_applications()
-        st.dataframe(pd.DataFrame(apps), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(apps), use_container_width=True)
 
     with sub2:
         st.subheader("Credit Score, Default Risk & Explainability")
